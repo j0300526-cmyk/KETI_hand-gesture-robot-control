@@ -24,8 +24,13 @@ Robot manipulator control system driven by real-time hand gesture recognition (K
 | 개인정보 | 영상은 저장하지 않고 랜드마크 좌표만 기록 |
 
 ## 빠른 시작 (실물·Gazebo 통합 조작 창)
-처음 한 번 [설치](#설치와-실행-ubuntu-2404)와 [세 패키지 빌드](#빌드와-실행)를 마친 뒤 저장소 루트에서 실행한다.
+처음 한 번 [설치](#설치와-실행-ubuntu-2404)(`bash tools/setup_ros_jazzy.sh`, `customtkinter`)를 마친 뒤 저장소 루트에서 실행한다.
+`run_control.sh`는 **저장소 루트의** `install/setup.bash`를 불러와 `ros2 launch hand_to_robot ...`을 실행하므로, 세 패키지를 저장소 루트에서 빌드해야 한다.
 ```bash
+# 처음 한 번 (저장소 루트에서)
+source /opt/ros/jazzy/setup.bash
+colcon build --packages-select hand_teleop_msgs robot_cmd_msgs hand_to_robot
+
 ./run_control.sh                  # 통합 조작 창: 로봇 연결(또는 Gazebo) → 준비 자세 → 제어 켜기
 ./run_control.sh -p cam:=4        # 외장 웹캠 등 인식 노드 파라미터 추가
 ```
