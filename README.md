@@ -160,12 +160,12 @@ stateDiagram-v2
     IDLE --> MOVE: 명령 손 샤카 0.5초 (또는 /hand/activate)
     MOVE --> HEIGHT: 명령 손 V자
     HEIGHT --> MOVE: V자 아님 5프레임
-    MOVE --> HOLD: 그리퍼 전환 중 · 정지 후보 짧은 끊김 · 두 손 겹침
-    HEIGHT --> HOLD: 그리퍼 전환 중 · 정지 후보 짧은 끊김 · 두 손 겹침
+    MOVE --> HOLD: 그리퍼 전환 중 · 정지 후보 · 짧은 끊김 · 두 손 겹침
+    HEIGHT --> HOLD: 그리퍼 전환 중 · 정지 후보 · 짧은 끊김 · 두 손 겹침
     HOLD --> MOVE: 확정 · 같은 손 재확인
     HOLD --> IDLE: 유예·대기 시간 초과
-    MOVE --> IDLE: 샤카 정지 · Space/x 손 소실 · 위치 튐
-    HEIGHT --> IDLE: 샤카 정지 · Space/x 손 소실 · 위치 튐
+    MOVE --> IDLE: 샤카 정지 · Space/x · 손 소실 · 위치 튐
+    HEIGHT --> IDLE: 샤카 정지 · Space/x · 손 소실 · 위치 튐
 ```
 제어부는 IDLE/HOLD → MOVE/HEIGHT, MOVE ↔ HEIGHT로 바뀌는 순간마다 (손 x,y, 로봇 위치)를 새 기준점으로 잡는다. 그래서 어떤 전이에서도 로봇이 튀지 않는다.
 
@@ -341,7 +341,7 @@ stateDiagram-v2
     [*] --> READY
     READY --> RUNNING: 최신 관절 피드백 + 새 활성화(/hand/activated)
     RUNNING --> READY: 정상 조작 해제 (IDLE)
-    RUNNING --> STOPPED: 수동 STOP · 입력 0.2초 끊김 관절 튐 · 범위·속도 위반
+    RUNNING --> STOPPED: 수동 STOP · 입력 0.2초 끊김 · 관절 튐 · 범위·속도 위반
     READY --> STOPPED: 수동 STOP
     STOPPED --> READY: 입력·피드백 정상 + 정지 확인 후 RESET
 ```
