@@ -5,15 +5,81 @@ Robot manipulator control system driven by real-time hand gesture recognition (K
 웹캠 하나로 손 위치와 손가락 동작을 인식해 소형 로봇팔(ROBOTIS OMX-AI, 5자유도 + 그리퍼)의 끝단 이동과 집게를 제어한다.
 목표는 저가 웹캠으로도 안정적으로 조작할 수 있게 만드는 것이다.
 
+![ROS 2 Jazzy](https://img.shields.io/badge/ROS%202-Jazzy-22314E?logo=ros)
+![Ubuntu 24.04](https://img.shields.io/badge/Ubuntu-24.04-E95420?logo=ubuntu&logoColor=white)
+![Python 3](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
+![MediaPipe](https://img.shields.io/badge/MediaPipe-1.2-0097A7)
+![Robot](https://img.shields.io/badge/Robot-ROBOTIS%20OMX--AI-555)
+
+**목차**
+[한눈에 보기](#한눈에-보기) · [빠른 시작](#빠른-시작-실물gazebo-통합-조작-창) · [시스템 구조](#시스템-구조) · [ROS 2 인터페이스](#ros-2-인터페이스) · [저장소 구성](#저장소-구성) · [핵심 설계](#핵심-설계) · [설치와 실행](#설치와-실행-ubuntu-2404) · [제어부](#제어부-명령-생성-노드-hand_to_robot) · [팔 안전 제어](#팔-안전-제어) · [필터 비교](#필터-비교-녹화--오프라인-비교) · [테스트](#테스트) · [진행 상황](#진행-상황)
+
+## 한눈에 보기
+| 항목 | 내용 |
+|---|---|
+| 입력 | 노트북·USB 웹캠 1대 (640×480, 약 30 FPS). 깊이 카메라·장갑·마커 없음 |
+| 조작 방식 | **양손 클러치**: 명령 손(샤카·V자)으로 시작·정지·높이 모드, 조작 손으로 위치 이동과 그리퍼(pinch) |
+| 출력 | ROBOTIS OMX-AI 관절 궤적 (`JointTrajectory`, 그리퍼 포함 6관절), Gazebo 시뮬레이션 동일 경로 |
+| 안전 | 0.2초 입력 감시, 관절 피드백 최신성·범위·속도 검사, STOP 잠금과 명시적 RESET, 판단이 애매하면 정지 |
+| 개인정보 | 영상은 저장하지 않고 랜드마크 좌표만 기록 |
+
+## 빠른 시작 (실물·Gazebo 통합 조작 창)
+처음 한 번 [설치](#설치와-실행-ubuntu-2404)와 [세 패키지 빌드](#빌드와-실행)를 마친 뒤 저장소 루트에서 실행한다.
+```bash
+./run_control.sh                  # 통합 조작 창: 로봇 연결(또는 Gazebo) → 준비 자세 → 제어 켜기
+./run_control.sh -p cam:=4        # 외장 웹캠 등 인식 노드 파라미터 추가
+```
+1. 창에서 **실물** 또는 **시뮬(Gazebo)** 모드를 고르고 로봇을 연결한다. 실물은 준비 자세(앞 16cm, 높이 10cm)로 천천히 이동한다.
+2. **제어 켜기**로 명령 노드와 브리지를 띄운다.
+3. 두 손을 카메라에 보이고 한 손으로 **샤카(엄지·새끼만 펴기)를 0.5초** 유지하면 다른 손이 조작 손이 된다.
+4. 조작 손을 움직이면 로봇이 따라오고, 엄지·검지를 붙이면 그리퍼가 닫힌다. 명령 손 V자 동안은 높이 조절.
+5. 다시 샤카 또는 **Space / `x`** 로 정지한다. 실물 시험 때는 진행자가 전원 스위치 옆에서 대기한다.
+
 ## 시스템 구조
 ```
 웹캠 → 손 추적(MediaPipe 랜드마크 21개) → 떨림 필터 → /hand/state ─┬→ 명령 생성(IK) → 로봇 제어 인터페이스 → OMX-AI
         └──────────── 인식부 (ROS 2 노드) ────────────┘          └─ 안전 감시          (시뮬레이션: Gazebo)
 ```
+
+```mermaid
+flowchart LR
+    CAM["웹캠"] --> TRK["tracker.py<br/>MediaPipe 손 21점"]
+    subgraph REC["인식부 · hand_teleop/ros_node.py"]
+        TRK --> FLT["filters.py<br/>상태 인지형 떨림 필터"]
+        TRK --> GES["gesture/<br/>샤카 · V자 · pinch"]
+        FLT --> CLU["clutch.py<br/>재개 보호 · 양손 클러치"]
+        GES --> CLU
+    end
+    CLU -- "/hand/state<br/>HandState ~30Hz" --> CMD
+    subgraph CTL["제어부 · hand_to_robot"]
+        CMD["command_node<br/>상대 매핑 + 해석 IK"] -- "/robot/cmd_raw<br/>RobotCmd 30Hz" --> BRG["bridge_node<br/>SafetyGate"]
+    end
+    BRG -- "JointTrajectory" --> ROBOT["OMX-AI 실물<br/>또는 Gazebo"]
+    ROBOT -- "/joint_states" --> CMD
+    ROBOT -- "/joint_states" --> BRG
+    PANEL["control_app / safety_panel<br/>STOP · RESET · 조종 시작"] -- "/robot_safety/stop · reset" --> BRG
+    PANEL -- "/hand/activate" --> CLU
+    CLU -- "/hand/activated" --> BRG
+```
 - 인식부와 제어부는 **`/hand/state` 메시지 하나로만 연결한다.** 이 형식만 맞추면 두 파트를 따로 개발하고 테스트할 수 있다.
 - 조작은 클러치 방식이다. 활성화 제스처를 취한 순간의 손 위치를 기준으로, 손을 움직인 만큼 로봇이 움직인다(상대 매핑).
 - 단일 웹캠은 깊이를 알 수 없으므로 화면 좌우·상하는 로봇 평면 이동, 높이는 높이 모드에서만 조절한다.
 - 판단이 애매하면 정지한다. 손을 놓치거나 신뢰도가 떨어지면 일시정지하고, 다시 움직이려면 클러치 제스처나 버튼이 필요하다. 조작 중 1~2프레임 짧게 놓친 것은 위치를 고정(HOLD)하고 같은 손이 다시 잡히면 이어서 움직인다.
+
+## ROS 2 인터페이스
+| 이름 | 종류 | 타입 | 보내는 쪽 → 받는 쪽 | 설명 |
+|---|---|---|---|---|
+| `/hand/state` | 토픽 | `hand_teleop_msgs/HandState` | 인식 노드 → 명령 노드·브리지 | 손 위치·mode·gripper. 손이 없어도 프레임마다 발행 |
+| `/hand/raw` | 토픽 | `geometry_msgs/PointStamped` | 인식 노드 → (디버그) | 필터 전 원본 위치 |
+| `/hand/activate` | 서비스 | `std_srvs/Trigger` | 패널·조작 창 → 인식 노드 | "조종 시작" 버튼 (지금 보이는 손으로 활성화) |
+| `/hand/activated` | 토픽 | `std_msgs/Header` | 인식 노드 → 브리지 | 활성화 성공 이벤트. 브리지가 READY → RUNNING |
+| `/robot/cmd_raw` | 토픽 | `robot_cmd_msgs/RobotCmd` | 명령 노드 → 브리지 | 목표 말단 위치·관절 목표·그리퍼, `hold` 플래그 |
+| `/hand_to_robot/state` | 토픽 | `std_msgs/String` | 명령 노드 → (모니터) | `TRACKING` / `HOLD` / `IDLE` / `TIMEOUT` 등 |
+| `/joint_states` | 토픽 | `sensor_msgs/JointState` | 로봇·Gazebo → 명령 노드·브리지 | 관절 피드백 |
+| `/robot_safety/stop`, `/robot_safety/reset` | 서비스 | `std_srvs/Trigger` | 패널·조작 창 → 브리지 | 정지 잠금 / 정지 해제 |
+| `/robot_safety/status` | 토픽 | `std_msgs/String` (JSON) | 브리지 → 패널·조작 창 | 안전 상태와 최초 정지 사유 |
+
+메시지 정의: [`HandState.msg`](hand_teleop_msgs/msg/HandState.msg), [`RobotCmd.msg`](robot_cmd_msgs/msg/RobotCmd.msg)
 
 ## 저장소 구성
 ```
@@ -30,8 +96,29 @@ hand_teleop/             인식부 Python 코드
   control_app.py           통합 조작 창: 로봇 연결(또는 Gazebo) → 준비 자세 → 제어 켜기 + 카메라·상태·팔 자세·STOP/RESET/START (./run_control.sh)
   control_settings.py      조작 창 설정(웹캠, 속도·배율, 모터 게인): 기본값은 params.yaml·launch, 저장은 data/control_settings.json
   arm_view.py, icons.py    조작 창의 팔 자세 그림(/joint_states), 아이콘
+  safety_panel.py          안전 패널 (STOP / 정지 해제 / 조종 시작, Space = 정지)
   gesture/                 제스처 판별 (양손 방식: 명령 손 제스처 → mode·활성화·정지, 조작 손 pinch → gripper)
-tests/                     제스처 판별 테스트 (ROS·웹캠 불필요, python -m pytest -q tests)
+    rules.py, features.py    손가락 관절 각도 규칙, pinch 비율 등 특징량
+    team_bridge.py           제스처 → 역할(활성화·정지·높이·그리퍼) 연결표
+    trials.py, perf.py       평가 시행 큐·기록, 처리 속도 측정
+robot_cmd_msgs/          /robot/cmd_raw 메시지 정의 (RobotCmd: hold, target_xyz, joint_positions, gripper_cmd)
+hand_to_robot/           제어부 ROS 2 패키지 (자세한 내용은 hand_to_robot/README.md)
+  hand_to_robot/command_node.py  /hand/state → 클러치 상대 매핑 + IK → /robot/cmd_raw
+  hand_to_robot/bridge_node.py   /robot/cmd_raw → 안전 확인(SafetyGate) → JointTrajectory
+  hand_to_robot/fake_hand_node.py 가짜 /hand/state (인식부 없이 시험)
+  hand_to_robot/core/            ROS 없는 코어: generator(모드·기준점·속도 제한), kinematics(해석 IK/FK), scenario
+  hand_teleop/safety.py, safety_ros.py  독립 안전 모듈 (READY / RUNNING / STOPPED)
+  launch/                        hand_to_robot.launch.py (명령+브리지), omx_ai_bringup.launch.py (실물 bringup, 게인 조정)
+  urdf/                          omx_f 텔레옵용 xacro, ros2_control 설정
+  config/params.yaml             관절 이름·토픽·배율·작업 공간 등 파라미터
+  tools/offline_sim.py           ROS 없이 24초 가짜 시나리오 → CSV·그래프 (offline_sim.png)
+  tools/arm_ready.py             실물 bringup 직후 토크 켜기 + 준비 자세
+docs/safety.md           팔 안전 제어 상세 (상태 전이, 판단 기준, 패널, Gazebo 데모)
+sim/                     안전 데모용 Gazebo 월드(safety_demo.sdf)와 ros_gz 브리지 설정
+config/safety_mock.json  모의 제어기 전용 관절 한계
+run_control.sh           통합 조작 창 실행
+run_preview.sh           인식 노드 + 미리보기 창 실행
+tests/                     제스처·안전·브리지 테스트 (ROS·웹캠 불필요, python -m pytest -q tests)
 tools/
   check_env.py             웹캠 + MediaPipe 동작과 FPS 점검
   capture.py               필터 비교 화면, 원본 좌표 CSV 녹화 (ROS 없이)
@@ -41,6 +128,9 @@ tools/
   pinch_check.py           그리퍼 pinch 진단: 자세별(정면·손목 꺾음·옆으로 돌림·이동) 단계 안내에 따라 랜드마크 좌표를 녹화(영상 저장 안 함)
   mp_smoothing_check.py    MediaPipe VIDEO 모드와 IMAGE 모드의 정지 떨림 비교 (내부 보정 여부 확인)
   setup_ros_jazzy.sh       ROS 2 Jazzy, rosbag2, .venv-ros, MediaPipe 모델 설치
+  mock_safety_controller.py 실물 없이 안전 모듈을 시험하는 모의 제어기
+  run_gazebo_safety_demo.sh, check_gazebo_safety.py  Gazebo 안전 데모 실행과 자동 점검
+  windows_camera_relay.py, stdin_hand_camera.py      Windows 웹캠 → WSL 인식 노드 중계 (개인 개발·시연용)
 models/                  MediaPipe 모델 (설치 스크립트가 받음, git 제외)
 ```
 
@@ -62,6 +152,22 @@ models/                  MediaPipe 모델 (설치 스크립트가 받음, git �
 
 손이 없어도 프레임마다 발행한다. 그래서 메시지가 0.2초 끊기면 "손 없음"이 아니라 "인식부 이상"으로 판단할 수 있다.
 자세한 내용은 [`hand_teleop_msgs/README.md`](hand_teleop_msgs/README.md).
+
+`mode` 전이 (양손 제스처 켬, 기본값)
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> MOVE: 명령 손 샤카 0.5초 (또는 /hand/activate)
+    MOVE --> HEIGHT: 명령 손 V자
+    HEIGHT --> MOVE: V자 아님 5프레임
+    MOVE --> HOLD: 그리퍼 전환 중 · 정지 후보 짧은 끊김 · 두 손 겹침
+    HEIGHT --> HOLD: 그리퍼 전환 중 · 정지 후보 짧은 끊김 · 두 손 겹침
+    HOLD --> MOVE: 확정 · 같은 손 재확인
+    HOLD --> IDLE: 유예·대기 시간 초과
+    MOVE --> IDLE: 샤카 정지 · Space/x 손 소실 · 위치 튐
+    HEIGHT --> IDLE: 샤카 정지 · Space/x 손 소실 · 위치 튐
+```
+제어부는 IDLE/HOLD → MOVE/HEIGHT, MOVE ↔ HEIGHT로 바뀌는 순간마다 (손 x,y, 로봇 위치)를 새 기준점으로 잡는다. 그래서 어떤 전이에서도 로봇이 튀지 않는다.
 
 **손 좌표 모듈 (`hand_teleop/tracker.py`)**
 - 위치 기준점은 손목, 검지 MCP, 새끼 MCP 세 점의 평균이다. 손가락을 움직여도 위치가 덜 흔들린다.
@@ -182,9 +288,66 @@ ROS 없이 확인할 때:
 .venv-ros/bin/python -m hand_teleop.clutch       # 재개 보호 자체 점검 (카메라 불필요)
 ```
 
+## 제어부: 명령 생성 노드 (`hand_to_robot`)
+`/hand/state`를 받아 로봇 목표를 만들고(`command_node`), 안전 확인을 거쳐 관절 궤적으로 보낸다(`bridge_node`). 상세 설명은 [`hand_to_robot/README.md`](hand_to_robot/README.md).
+
+- **클러치 상대 매핑**: MOVE/HEIGHT에 들어가는 순간의 손 위치와 로봇 위치를 기준점으로 잡고, 손 변화량 × 배율(xy 0.5 m, z 0.4 m / 영상 너비)만큼 목표를 옮긴다. 사용자 시점에 맞게 x를 좌우 반전(`mirror_x`)한다.
+- **해석 IK**: omx_f URDF 값으로 말단을 수직 하향으로 고정한 위치 전용 IK. 무작위 자세 FK가 URDF 체인과 1.6 mm 이내로 일치한다.
+- **작업 공간·속도 제한**: `ws_min (0.10, -0.10, 0.02)` ~ `ws_max (0.20, 0.10, 0.12)` m, 최고 속도 0.15 m/s. 목표는 이 영역으로 클램프된다.
+- **그리퍼 잠금**: 그리퍼가 바뀐 직후 0.6초 동안 위치를 고정하고, 풀리면 기준점을 다시 잡는다.
+- **입력 감시**: `/hand/state`가 0.2초 끊기면 `TIMEOUT`(위치 유지). IDLE/HOLD에서도 `hold=true` 명령을 30 Hz로 계속 보낸다.
+- **가장자리 이동(시험 중)**: 조작 손이 자기 쪽 화면 절반의 가장자리 띠(0.10)에 머물면 그 방향으로 계속 이동한다(조이스틱식).
+
+### 오프라인 시나리오 시험
+ROS 없이 24초 가짜 손 입력을 30 Hz로 넣어 본 결과다(`python3 hand_to_robot/tools/offline_sim.py`). 작업 공간·속도 제한 위반이 없었다.
+
+![명령 생성 노드 오프라인 시나리오: 목표 위치(x, y, z)·그리퍼와 상태 변화](hand_to_robot/tools/offline_sim.png)
+
+위 그래프는 목표 말단 위치 x·y·z [m]와 그리퍼(닫힘을 0.05로 표시), 아래 그래프는 명령 노드 상태다.
+시나리오는 [`core/scenario.py`](hand_to_robot/hand_to_robot/core/scenario.py)에 있다.
+
+| 시간 | 가짜 손 입력 | 결과 |
+|---|---|---|
+| 0~2초 | 대기 (IDLE) | 목표 = 준비 자세 (0.16, 0, 0.10) |
+| 2~6초 | 활성화 후 MOVE로 원 그리기 | y가 사인 모양으로 따라가고, x는 작업 공간 상한 0.20 m에서 잘린다 |
+| 6~9초 | HEIGHT (x는 일부러 흔듦) | z만 오르내리고 상한 0.12 m에서 잘린다. x·y는 그대로 |
+| 9~11초 | 그리퍼 닫기(HOLD) → 닫은 채 이동 | `HOLD` → `GRIPPER_LOCK`(0.6초 위치 고정) → `TRACKING`. 그리퍼 0 → 1 |
+| 11~11.1초 | 짧은 끊김 뒤 다른 위치에서 다시 잡힘 | 기준점을 다시 잡아 목표가 튀지 않는다 |
+| 12.5~16초 | 정지 후보(HOLD) → 정지(IDLE) → 손 없음 | 위치 유지 |
+| 16~16.7초 | 메시지 없음 (인식부 고장) | 0.2초 뒤 `TIMEOUT`, 위치 유지 |
+| 17~22초 | 재활성화 + 그리퍼 열기 → 좌우 왕복 | `GRIPPER_LOCK` 뒤 다시 추종, 22초에 `IDLE` |
+
+### 빌드와 실행
+```bash
+# ~/ros2_ws/src 에 세 패키지를 연결
+cd ~/ros2_ws/src
+ln -s <저장소 경로>/hand_teleop_msgs <저장소 경로>/robot_cmd_msgs <저장소 경로>/hand_to_robot .
+cd ~/ros2_ws && colcon build --packages-select hand_teleop_msgs robot_cmd_msgs hand_to_robot
+source install/setup.bash
+
+ros2 launch hand_to_robot hand_to_robot.launch.py                                 # (A) 가짜 손 입력, 로봇 없음
+ros2 launch hand_to_robot hand_to_robot.launch.py fake:=false                     # (B) 실제 인식 노드와 연동
+ros2 launch hand_to_robot hand_to_robot.launch.py fake:=false robot:=true         # (C) Gazebo/실물 로봇 연결 (OMX-AI)
+ros2 launch hand_to_robot omx_ai_bringup.launch.py                                # 실물 OMX-AI bringup (관절 1~3 게인 P600/I800/D100)
+python3 hand_to_robot/tools/arm_ready.py                                          # bringup 직후 토크 켜기 + 준비 자세
+```
+
 ## 팔 안전 제어
 
 팀 `bridge_node`가 로봇으로 궤적을 보내기 전에 독립 안전 모듈을 호출한다. [안전 제어 문서](docs/safety.md)에 관절 설정, ROS 2 정지·정지 해제 서비스, 안전 패널과 Gazebo 데모 실행 방법을 정리했다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> READY
+    READY --> RUNNING: 최신 관절 피드백 + 새 활성화(/hand/activated)
+    RUNNING --> READY: 정상 조작 해제 (IDLE)
+    RUNNING --> STOPPED: 수동 STOP · 입력 0.2초 끊김 관절 튐 · 범위·속도 위반
+    READY --> STOPPED: 수동 STOP
+    STOPPED --> READY: 입력·피드백 정상 + 정지 확인 후 RESET
+```
+- `STOPPED`는 추가 이동 발행이 막힌 잠금 상태다. RESET만으로는 다시 움직이지 않고 새 활성화(샤카·조종 시작)가 필요하다.
+- 정지 원인은 처음 하나만 기록해 `/robot_safety/status`로 알린다 (예: `HAND_INPUT_TIMEOUT`, `COMMAND_INPUT_TIMEOUT`, `JOINT_JUMP`).
+- 소프트웨어 STOP은 물리적 비상정지를 대신하지 않는다. 실물 시험 때는 진행자가 전원 스위치 옆에서 대기한다.
 
 ## 필터 비교 (녹화 → 오프라인 비교)
 ```bash
@@ -207,6 +370,22 @@ ROS 없이 확인할 때:
 
 비율·시간 지표는 영상 좌표 → mm 배율 없이 계산된다. 지연 50ms 이내, 5mm 반영률 90% 이상, 느린 이동 반영률 90% 이상을 만족하는 조합 중 **빠른 떨림 감소가 가장 큰 것**을 고르고(`summary.md`에는 모든 목표를 만족하는 조합 중 **지연이 가장 짧은 것**도 함께 낸다), 추종 오차는 함께 보고한다. 노드와 같이 직전 프레임보다 `max_jump`(0.1)보다 튄 프레임은 손이 없는 것으로 보고 구간을 나눈다(노드는 그 프레임에서 IDLE·필터 초기화).
 
+## 테스트
+모두 웹캠·로봇 없이 돌아간다. 가짜 손(`tests/fake_hands.py`)으로 양손 시나리오를 재현한다.
+```bash
+python -m pytest -q tests                                     # 인식부·제스처·안전 모듈 (ROS 없이)
+cd hand_to_robot && python3 -m unittest discover -s test -v   # 제어부 코어 (IK·FK URDF 대조, 모드·기준점·제한)
+python3 -B -m unittest discover -s tests -v                   # Jazzy 환경을 불러오면 ROS 모의 통합 테스트까지
+python3 -B -m tools.check_gazebo_safety                       # Gazebo 안전 데모 자동 점검 (--headless 시뮬 필요)
+```
+| 파일 | 확인하는 것 |
+|---|---|
+| `tests/test_gesture_bridge.py` | 샤카 활성화·정지, V자 높이, pinch 그리퍼, 두 손 겹침·교차 |
+| `tests/test_safety.py`, `test_safety_ros.py`, `test_safety_panel.py` | 안전 상태 전이, 입력 끊김, 시계 역행, 정지·RESET 서비스 |
+| `tests/test_bridge_integration.py` | 명령 노드 → 브리지 → 모의 컨트롤러 연동 (HOLD, STOP, RESET 후 재활성화) |
+| `tests/test_trials.py`, `test_guide_steps.py`, `test_perf.py`, `test_preview_keys.py` | 평가 시행 기록, 단계 안내, 처리 속도 측정, 미리보기 키 |
+| `hand_to_robot/test/test_core.py` | IK/FK, 작업 공간·속도 제한, 그리퍼 잠금, 0.2초 타임아웃 |
+
 ## 데이터 규칙
 - 원본 영상은 저장하지 않고 랜드마크 좌표만 남긴다. rosbag2 녹화에도 영상 토픽은 넣지 않는다.
 
@@ -215,5 +394,9 @@ ROS 없이 확인할 때:
 |---|---|
 | 완료 | `/hand/state` 메시지 v0.1, 손 좌표 모듈, 인식 노드 (640×480에서 약 29.5 FPS, 처리 12~15 ms/프레임), 떨림 필터 3종과 교체 구조 |
 | 진행 중 | rosbag2 녹화와 필터 오프라인 비교 (빠른 떨림 감소율, 교차상관 지연, 5mm 미세 이동 반영률, 이동 중 추종 오차), 파라미터 선정 |
-| 진행 중 | 제스처 판별(양손 방식: 샤카 활성화·정지, V자 높이, pinch 그리퍼) 노드 연결, 실측 튜닝 |
-| 예정 | 명령 생성 노드, Gazebo 시뮬레이션, OMX-AI 실물 연동 |
+| 진행 중 | 제스처 판별 실측 튜닝 (조명·참여자별 pinch 임계값, 두 손 겹침 처리) |
+| 완료 | 제스처 판별 노드 연결(샤카·V자·조작 손 pinch), 미리보기 UI(랜드마크·속도 막대), 평가 시행 도구 |
+| 완료 | 명령 생성 노드(상대 매핑·해석 IK·그리퍼 잠금), 안전 브리지(SafetyGate, STOP/RESET), 안전 패널 |
+| 완료 | Gazebo 연동(OMX-AI 6관절 궤적, use_sim_time), 가장자리 이동(시험 중) |
+| 완료 | 실물 OMX-AI bringup(관절 게인 P600/I800/D100), 준비 자세 도구, 통합 조작 창(`run_control.sh`) |
+| 예정 | 실물에서 그리퍼 쥐는 힘·축 방향 최종 확인, 참여자 평가 시행과 지표 정리 |
